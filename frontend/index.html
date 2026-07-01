@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Pastcar GmbH – Fahrzeugübergabe</title>
+<link rel="manifest" href="manifest.json" />
+<meta name="theme-color" content="#050505" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { -webkit-tap-highlight-color: transparent; background: radial-gradient(circle at top, #1a1a1a 0%, #050505 55%, #000 100%); }
+  .pastcar-logo { width: 150px; max-width: 55%; height: auto; filter: drop-shadow(0 12px 28px rgba(0,0,0,.45)); }
+  .gold-gradient { background: linear-gradient(135deg, #f7e3a0 0%, #d7aa45 45%, #9f7225 100%); }
+  .dark-card { background: linear-gradient(180deg, rgba(22,22,22,.98), rgba(8,8,8,.98)); }
+  .premium-border { border: 1px solid rgba(215,170,69,.35); }
+  .step-card { animation: fadeIn .25s ease; }
+  @keyframes fadeIn { from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:translateY(0)} }
+  input[type=checkbox]{ width:22px; height:22px; accent-color:#d7aa45; }
+  .sig-canvas { touch-action: none; }
+  ::-webkit-scrollbar{ width:6px; } ::-webkit-scrollbar-thumb{ background:#cbd5e1; border-radius:3px; }
+</style>
+</head>
+<body class="min-h-screen font-sans text-slate-100">
+
+<div id="app" class="max-w-md mx-auto min-h-screen dark-card shadow-2xl flex flex-col border-x border-yellow-900/20"></div>
+
+<script>
+/* ============================ STATE ============================ */
+const STORAGE_KEY = "fzg_uebergabe_state_v1";
+
+const initialState = () => ({
+  step: 0,
+  kaeufer: { name:"", firma:"", strasse:"", plzOrt:"", typ:"" },
+  fahrzeug: { hersteller:"", modell:"", ez:"", km:"", fin:"", kennzeichen:"", antrieb:"" },
+  dokumente: { zbI:false, zbII:false, serviceheft:false, bordbuch:false, huAu:false, reparaturnachweise:false, coc:false, schluessel:"" },
+  zubehoer: { winterreifen:false, sommerreifen:false, radsatz2:false, warndreieck:false, verbandskasten:false, warnweste:false, navigation:false, akupplung:false, sonstiges:"" },
+  zustand: { motor:false, getriebe:false, bremsen:false, lenkung:false, elektrik:false, dichtigkeit:false, bemerkung:"" },
+  schaeden: [], // {art, bereich, beschreibung, foto(base64)}
+  fotos: { front:null, heck:null, links:null, rechts:null, innenraum:null, km:null },
+  rechtliches: {
+    besichtigt:false, probefahrt:false, zustandAkzeptiert:false, gebrauchsspuren:false,
+    keinNeuwagen:false, maengelOffengelegt:false, fotodoku:false, gefahruebergang:false,
+    kundenauftrag:false, privatperson:false, vermittler:false
+  },
+  unterschriften: { verkaeufer:null, kaeufer:null },
+  meta: { erstelltAm: null }
+});
+
+let state = load();
+
+function load(){
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch(e){}
+  return initialState();
+}
+function save(){
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e){}
+}
+function resetState(){ state = initialState(); save(); render(); }
+
+/* ============================ STEP DEFINITIONS ============================ */
+const STEPS = [
+  "start","kaeufer","fahrzeug","dokumente","zubehoer","zustand",
+  "schaeden","fotos","rechtliches","unterschriften","abschluss"
+];
+
+function goTo(step){ state.step = step; save(); render(); window.scrollTo(0,0); }
+function next(){ goTo(Math.min(state.step+1, STEPS.length-1)); }
+function prev(){ goTo(Math.max(state.step-1, 0)); }
+
+/* ============================ UI HELPERS ============================ */
+function el(tag, attrs={}, children=[]){
+  const e = document.createElement(tag);
+  for (const k in attrs){
+    if (k === "class") e.className = attrs[k];
+    else if (k === "html") e.innerHTML = attrs[k];
+    else if (k.startsWith("on")) e.addEventListener(k.substring(2).toLowerCase(), attrs[k]);
+    else e.setAttribute(k, attrs[k]);
+  }
+  (Array.isArray(children)?children:[children]).forEach(c=>{
+    if (typeof c === "string") e.appendChild(document.createTextNode(c));
+    else if (c) e.appendChild(c);
+  });
+  return e;
+}
+
+function progressBar(){
+  const pct = Math.round((state.step/(STEPS.length-1))*100);
+  return el("div",{class:"px-5 pt-4"},[
+    el("div",{class:"h-2 bg-neutral-800 rounded-full overflow-hidden"},[
+      el("div",{class:"h-full gold-gradient transition-all", style:`width:${pct}%`})
+    ]),
+    el("p",{class:"text-xs text-neutral-500 mt-1"}, `Schritt ${state.step} von ${STEPS.length-1}`)
+  ]);
+}
+
+function header(title, subtitle){
+  return el("div",{class:"px-5 pt-4 pb-4"},[
+    el("h1",{class:"text-2xl font-bold text-yellow-400 tracking-tight"}, title),
+    subtitle ? el("p",{class:"text-sm text-neutral-400 mt-1"}, subtitle) : null
+  ]);
+}
+
+function bigButton(label, onClick, opts={}){
+  const base = "w-full py-4 rounded-2xl font-semibold text-lg shadow-sm active:scale-[0.98] transition";
+  const style = opts.secondary
+    ? "bg-neutral-900 text-neutral-200 premium-border"
+    : opts.danger
+      ? "bg-red-950/30 text-red-400 border border-red-800"
+      : "gold-gradient text-black";
+  return el("button",{class:`${base} ${style}`, onClick}, label);
+}
+
+function textField(label, value, onInput, opts={}){
+  const wrap = el("div",{class:"mb-4"});
+  wrap.appendChild(el("label",{class:"block text-sm font-medium text-neutral-300 mb-1"}, label));
+  const input = el("input",{
+    type: opts.type||"text",
+    class:"w-full border border-yellow-700/40 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-yellow-500",
+    value: value||"",
+    placeholder: opts.placeholder||"",
+    oninput:(e)=>onInput(e.target.value)
+  });
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function textArea(label, value, onInput){
+  const wrap = el("div",{class:"mb-4"});
+  wrap.appendChild(el("label",{class:"block text-sm font-medium text-neutral-300 mb-1"}, label));
+  const area = el("textarea",{
+    class:"w-full border border-yellow-700/40 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-yellow-500",
+    rows:3,
+    oninput:(e)=>onInput(e.target.value)
+  });
+  area.value = value||"";
+  wrap.appendChild(area);
+  return wrap;
+}
+
+function selectField(label, value, options, onChange){
+  const wrap = el("div",{class:"mb-4"});
+  wrap.appendChild(el("label",{class:"block text-sm font-medium text-neutral-300 mb-1"}, label));
+  const sel = el("select",{
+    class:"w-full border border-yellow-700/40 rounded-xl px-4 py-3 text-base bg-black",
+    onchange:(e)=>onChange(e.target.value)
+  });
+  sel.appendChild(el("option",{value:""}, "-- bitte wählen --"));
+  options.forEach(o=>{
+    const opt = el("option",{value:o}, o);
+    if (o===value) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  wrap.appendChild(sel);
+  return wrap;
+}
+
+function checkboxRow(label, checked, onChange){
+  const row = el("label",{class:"flex items-center gap-3 py-2.5 border-b border-yellow-900/30 cursor-pointer"});
+  const cb = el("input",{type:"checkbox", onchange:(e)=>onChange(e.target.checked)});
+  cb.checked = !!checked;
+  row.appendChild(cb);
+  row.appendChild(el("span",{class:"text-base"}, label));
+  return row;
+}
+
+function footerNav({ backLabel="Zurück", nextLabel="Weiter", onNext=next, onBack=prev, hideBack=false }={}){
+  const wrap = el("div",{class:"px-5 py-4 border-t border-yellow-900/30 bg-black sticky bottom-0 flex gap-3"});
+  if (!hideBack) wrap.appendChild(el("button",{class:"flex-1 py-4 rounded-2xl font-semibold text-base bg-neutral-900 text-neutral-200", onClick:onBack}, backLabel));
+  wrap.appendChild(el("button",{class:"flex-[2] py-4 rounded-2xl font-semibold text-base gold-gradient text-black", onClick:onNext}, nextLabel));
+  return wrap;
+}
+
+function fileToBase64(file){
+  return new Promise((res,rej)=>{
+    const r = new FileReader();
+    r.onload = ()=>res(r.result);
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+
+function photoPicker(label, currentSrc, onPick){
+  const wrap = el("div",{class:"mb-4"});
+  wrap.appendChild(el("label",{class:"block text-sm font-medium text-neutral-300 mb-1"}, label));
+  const box = el("div",{class:"border-2 border-dashed border-yellow-700/40 rounded-xl overflow-hidden flex items-center justify-center bg-neutral-900", style:"height:140px"});
+  if (currentSrc){
+    box.appendChild(el("img",{src:currentSrc, class:"w-full h-full object-cover"}));
+  } else {
+    box.appendChild(el("span",{class:"text-neutral-500 text-sm"}, "Kein Foto (optional)"));
+  }
+  const input = el("input",{type:"file", accept:"image/*", capture:"environment", class:"hidden", onchange: async (e)=>{
+    const file = e.target.files[0];
+    if (file){ const b64 = await fileToBase64(file); onPick(b64); render(); }
+  }});
+  const btnRow = el("div",{class:"flex gap-2 mt-2"});
+  btnRow.appendChild(el("button",{class:"flex-1 py-2 rounded-xl gold-gradient text-black text-sm font-medium", onClick:()=>input.click()}, currentSrc? "Foto ersetzen":"Foto aufnehmen/wählen"));
+  if (currentSrc) btnRow.appendChild(el("button",{class:"px-4 py-2 rounded-xl bg-red-950/30 text-red-400 text-sm font-medium", onClick:()=>{ onPick(null); render(); }}, "Entfernen"));
+  wrap.appendChild(box);
+  wrap.appendChild(input);
+  wrap.appendChild(btnRow);
+  return wrap;
+}
+
+/* ============================ SIGNATURE PAD ============================ */
+function signaturePad(label, dataKey){
+  const wrap = el("div",{class:"mb-6"});
+  wrap.appendChild(el("label",{class:"block text-sm font-medium text-neutral-300 mb-1"}, label));
+  const canvas = el("canvas",{class:"sig-canvas w-full bg-neutral-900 border border-yellow-700/40 rounded-xl", style:"height:160px"});
+  wrap.appendChild(canvas);
+
+  const btnRow = el("div",{class:"flex gap-2 mt-2"});
+  const clearBtn = el("button",{class:"flex-1 py-2 rounded-xl bg-neutral-900 text-neutral-200 text-sm font-medium"}, "Löschen");
+  btnRow.appendChild(clearBtn);
+  wrap.appendChild(btnRow);
+
+  requestAnimationFrame(()=>{
+    const ctx = canvas.getContext("2d");
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = canvas.clientWidth * ratio;
+    canvas.height = canvas.clientHeight * ratio;
+    ctx.scale(ratio, ratio);
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#0f172a";
+
+    if (state.unterschriften[dataKey]){
+      const img = new Image();
+      img.onload = ()=> ctx.drawImage(img,0,0,canvas.clientWidth,canvas.clientHeight);
+      img.src = state.unterschriften[dataKey];
+    }
+
+    let drawing=false, last=null;
+    const pos = (e)=>{
+      const r = canvas.getBoundingClientRect();
+      const p = e.touches? e.touches[0] : e;
+      return { x: p.clientX-r.left, y: p.clientY-r.top };
+    };
+    const start = (e)=>{ drawing=true; last=pos(e); e.preventDefault(); };
+    const move = (e)=>{
+      if(!drawing) return;
+      const p = pos(e);
+      ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke();
+      last=p; e.preventDefault();
+    };
+    const end = ()=>{
+      if(!drawing) return;
+      drawing=false;
+      state.unterschriften[dataKey] = canvas.toDataURL("image/png");
+      save();
+    };
+    canvas.addEventListener("mousedown", start);
+    canvas.addEventListener("mousemove", move);
+    canvas.addEventListener("mouseup", end);
+    canvas.addEventListener("touchstart", start, {passive:false});
+    canvas.addEventListener("touchmove", move, {passive:false});
+    canvas.addEventListener("touchend", end);
+
+    clearBtn.addEventListener("click", ()=>{
+      ctx.clearRect(0,0,canvas.clientWidth,canvas.clientHeight);
+      state.unterschriften[dataKey] = null;
+      save();
+    });
+  });
+
+  return wrap;
+}
+
+/* ============================ DAMAGE SKETCH ============================ */
+const BEREICHE = ["Front","Heck","linke Seite","rechte Seite","Dach","Innenraum"];
+const SCHADENSARTEN = ["Kratzer","Delle","Lackschaden","Steinschlag","Rost","Sonstiges"];
+
+function carSketchSVG(){
+  return `<svg viewBox="0 0 300 160" xmlns="http://www.w3.org/2000/svg" class="w-full">
+    <rect x="30" y="40" width="240" height="80" rx="20" fill="#e2e8f0" stroke="#0f172a" stroke-width="2"/>
+    <rect x="70" y="20" width="160" height="45" rx="14" fill="#f1f5f9" stroke="#0f172a" stroke-width="2"/>
+    <circle cx="80" cy="122" r="14" fill="#0f172a"/>
+    <circle cx="220" cy="122" r="14" fill="#0f172a"/>
+    <text x="150" y="15" text-anchor="middle" font-size="10" fill="#475569">Draufsicht (schematisch)</text>
+    <text x="150" y="45" text-anchor="middle" font-size="9" fill="#94a3b8">Dach</text>
+    <text x="45" y="15" text-anchor="middle" font-size="9" fill="#94a3b8">Front oben / Heck unten</text>
+  </svg>`;
+}
+
+function damageForm(onAdd){
+  const wrap = el("div",{class:"border border-yellow-900/40 rounded-xl p-4 mb-4 bg-neutral-900"});
+  let art="", bereich="", beschreibung="", foto=null;
+  wrap.appendChild(selectField("Schadensart", art, SCHADENSARTEN, v=>art=v));
+  wrap.appendChild(selectField("Bereich", bereich, BEREICHE, v=>bereich=v));
+  wrap.appendChild(textArea("Beschreibung", beschreibung, v=>beschreibung=v));
+
+  const fileInput = el("input",{type:"file", accept:"image/*", capture:"environment", class:"hidden", onchange: async(e)=>{
+    const f = e.target.files[0];
+    if (f) foto = await fileToBase64(f);
+  }});
+  wrap.appendChild(fileInput);
+  wrap.appendChild(el("button",{class:"w-full py-2 rounded-xl bg-neutral-800 text-neutral-200 text-sm font-medium mb-3", onClick:()=>fileInput.click()}, "Foto zum Schaden hinzufügen (optional)"));
+
+  wrap.appendChild(el("button",{class:"w-full py-3 rounded-xl gold-gradient text-black font-semibold", onClick:()=>{
+    if(!art && !bereich && !beschreibung && !foto) return; // nichts eingegeben, nichts tun
+    onAdd({art,bereich,beschreibung,foto});
+  }}, "Schaden hinzufügen"));
+  return wrap;
+}
+
+function damageList(){
+  const wrap = el("div",{class:"mt-2"});
+  state.schaeden.forEach((s, idx)=>{
+    const item = el("div",{class:"border border-yellow-900/40 rounded-xl p-3 mb-2 flex gap-3 items-start"});
+    if (s.foto) item.appendChild(el("img",{src:s.foto, class:"w-16 h-16 object-cover rounded-lg"}));
+    const txt = el("div",{class:"flex-1"});
+    txt.appendChild(el("p",{class:"font-medium text-sm"}, `${s.art||"nicht angegeben"} – ${s.bereich||"nicht angegeben"}`));
+    if (s.beschreibung) txt.appendChild(el("p",{class:"text-xs text-neutral-400 mt-0.5"}, s.beschreibung));
+    item.appendChild(txt);
+    item.appendChild(el("button",{class:"text-red-500 text-sm font-medium", onClick:()=>{ state.schaeden.splice(idx,1); save(); render(); }}, "Entfernen"));
+    wrap.appendChild(item);
+  });
+  return wrap;
+}
+
+/* ============================ STEP RENDERERS ============================ */
+function renderStep(){
+  const s = STEPS[state.step];
+  switch(s){
+    case "start": return stepStart();
+    case "kaeufer": return stepKaeufer();
+    case "fahrzeug": return stepFahrzeug();
+    case "dokumente": return stepDokumente();
+    case "zubehoer": return stepZubehoer();
+    case "zustand": return stepZustand();
+    case "schaeden": return stepSchaeden();
+    case "fotos": return stepFotos();
+    case "rechtliches": return stepRechtliches();
+    case "unterschriften": return stepUnterschriften();
+    case "abschluss": return stepAbschluss();
+  }
+}
+
+function stepStart(){
+  const wrap = el("div",{class:"flex-1 flex flex-col items-center justify-center p-8 text-center step-card bg-black"});
+  wrap.appendChild(el("img",{src:"pastcar_logo.png", class:"pastcar-logo mb-6", alt:"Pastcar GmbH Logo"}));
+  wrap.appendChild(el("h1",{class:"text-3xl font-bold text-yellow-400 mb-2 tracking-tight"}, "Pastcar GmbH"));
+  wrap.appendChild(el("p",{class:"text-neutral-300 mb-10 leading-relaxed"}, "Digitale Fahrzeugübergabe – Schritt für Schritt, direkt am Handy."));
+  wrap.appendChild(bigButton("Neue Fahrzeugübergabe starten", ()=>{ resetState(); goTo(1); }));
+  if (JSON.stringify(state) !== JSON.stringify({...initialState(), step:0})){
+    wrap.appendChild(el("div",{class:"mt-3 w-full"}, bigButton("Laufende Übergabe fortsetzen", ()=>{ if(state.step===0) state.step=1; render(); }, {secondary:true})));
+  }
+  return wrap;
+}
+
+function stepKaeufer(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Käuferdaten", "Alle Angaben sind optional."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  body.appendChild(textField("Name / Vorname", state.kaeufer.name, v=>{state.kaeufer.name=v; save();}));
+  body.appendChild(textField("Firma", state.kaeufer.firma, v=>{state.kaeufer.firma=v; save();}));
+  body.appendChild(textField("Straße", state.kaeufer.strasse, v=>{state.kaeufer.strasse=v; save();}));
+  body.appendChild(textField("PLZ / Ort", state.kaeufer.plzOrt, v=>{state.kaeufer.plzOrt=v; save();}));
+  body.appendChild(selectField("Käufertyp", state.kaeufer.typ, ["privat","gewerblich"], v=>{state.kaeufer.typ=v; save();}));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepFahrzeug(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Fahrzeugdaten", "Alle Angaben sind optional."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const f = state.fahrzeug;
+  body.appendChild(textField("Hersteller", f.hersteller, v=>{f.hersteller=v; save();}));
+  body.appendChild(textField("Modell", f.modell, v=>{f.modell=v; save();}));
+  body.appendChild(textField("Erstzulassung", f.ez, v=>{f.ez=v; save();}, {type:"date"}));
+  body.appendChild(textField("Kilometerstand", f.km, v=>{f.km=v; save();}, {type:"number", placeholder:"z.B. 84500"}));
+  body.appendChild(textField("FIN (Fahrgestellnummer)", f.fin, v=>{f.fin=v; save();}));
+  body.appendChild(textField("Kennzeichen", f.kennzeichen, v=>{f.kennzeichen=v; save();}));
+  body.appendChild(selectField("Antriebsart", f.antrieb, ["Benzin","Diesel","Elektro","Hybrid"], v=>{f.antrieb=v; save();}));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepDokumente(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Dokumente", "Bitte übergebene Unterlagen markieren."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const d = state.dokumente;
+  const items = [
+    ["zbI","Zulassungsbescheinigung Teil I"],
+    ["zbII","Zulassungsbescheinigung Teil II"],
+    ["serviceheft","Serviceheft / Scheckheft"],
+    ["bordbuch","Bordbuch"],
+    ["huAu","HU / AU Nachweis"],
+    ["reparaturnachweise","Reparatur- / Wartungsnachweise"],
+    ["coc","COC-Papiere"]
+  ];
+  items.forEach(([k,label])=> body.appendChild(checkboxRow(label, d[k], v=>{d[k]=v; save();})));
+  body.appendChild(textField("Anzahl Schlüssel", d.schluessel, v=>{d.schluessel=v; save();}, {type:"number", placeholder:"z.B. 2"}));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepZubehoer(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Zubehör", "Mitgeliefertes Zubehör markieren."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const z = state.zubehoer;
+  const items = [
+    ["winterreifen","Winterreifen"],["sommerreifen","Sommerreifen"],["radsatz2","2. Radsatz"],
+    ["warndreieck","Warndreieck"],["verbandskasten","Verbandskasten"],["warnweste","Warnweste"],
+    ["navigation","Navigation"],["akupplung","Anhängerkupplung"]
+  ];
+  items.forEach(([k,label])=> body.appendChild(checkboxRow(label, z[k], v=>{z[k]=v; save();})));
+  body.appendChild(textField("Sonstiges", z.sonstiges, v=>{z.sonstiges=v; save();}));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepZustand(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Fahrzeugzustand", "Technische Sichtprüfung."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const zu = state.zustand;
+  const items = [
+    ["motor","Motorlauf unauffällig"],["getriebe","Getriebe / Kupplung unauffällig"],
+    ["bremsen","Bremsen unauffällig"],["lenkung","Lenkung unauffällig"],
+    ["elektrik","Elektrik / Batterie unauffällig"],["dichtigkeit","Keine sichtbaren Undichtigkeiten"]
+  ];
+  items.forEach(([k,label])=> body.appendChild(checkboxRow(label, zu[k], v=>{zu[k]=v; save();})));
+  body.appendChild(textArea("Bemerkungen", zu.bemerkung, v=>{zu.bemerkung=v; save();}));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepSchaeden(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Schadensdokumentation", "Optional – Schäden können hinzugefügt werden."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  body.appendChild(el("div",{class:"mb-4 border border-yellow-900/40 rounded-xl p-3 bg-black", html:carSketchSVG()}));
+  body.appendChild(damageForm((d)=>{ state.schaeden.push(d); save(); render(); }));
+  body.appendChild(damageList());
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepFotos(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Fotodokumentation", "Alle Fotos sind optional."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const p = state.fotos;
+  const labels = [["front","Front"],["heck","Heck"],["links","linke Seite"],["rechts","rechte Seite"],["innenraum","Innenraum"],["km","Kilometerstand"]];
+  labels.forEach(([k,label])=> body.appendChild(photoPicker(label, p[k], v=>{p[k]=v; save();})));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepRechtliches(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Rechtliche Bestätigung", "Optional – kein Pflichtfeld."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  const r = state.rechtliches;
+  [
+    ["besichtigt","Fahrzeug wurde besichtigt"],
+    ["probefahrt","Probefahrt durchgeführt, sofern möglich"],
+    ["zustandAkzeptiert","Zustand ist bekannt und wird akzeptiert"],
+    ["gebrauchsspuren","Gebrauchsspuren entsprechend Alter und Laufleistung werden akzeptiert"],
+    ["keinNeuwagen","Kein Anspruch auf Neuwagenzustand"],
+    ["maengelOffengelegt","Bekannte Mängel wurden offengelegt und akzeptiert"],
+    ["fotodoku","Fotodokumentation wurde erstellt"],
+    ["gefahruebergang","Gefahrübergang erfolgt mit Übergabe"]
+  ].forEach(([k,label])=> body.appendChild(checkboxRow(label, r[k], v=>{r[k]=v; save();})));
+
+  body.appendChild(el("h3",{class:"font-semibold text-neutral-200 mt-6 mb-2"}, "Zusatzbereich"));
+  [
+    ["kundenauftrag","Verkauf im Kundenauftrag / Vermittlung"],
+    ["privatperson","Verkäufer ist Privatperson"],
+    ["vermittler","Händler tritt ausschließlich als Vermittler auf"]
+  ].forEach(([k,label])=> body.appendChild(checkboxRow(label, r[k], v=>{r[k]=v; save();})));
+
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav());
+  return wrap;
+}
+
+function stepUnterschriften(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Unterschriften", "Optional – ohne Unterschrift wird „nicht unterschrieben“ vermerkt."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  body.appendChild(signaturePad("Unterschrift Verkäufer", "verkaeufer"));
+  body.appendChild(signaturePad("Unterschrift Käufer", "kaeufer"));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav({nextLabel:"Weiter zum Abschluss"}));
+  return wrap;
+}
+
+function stepAbschluss(){
+  const wrap = el("div",{class:"flex-1 flex flex-col step-card"});
+  wrap.appendChild(header("Abschluss", "Protokoll erstellen und automatisch versenden."));
+  const body = el("div",{class:"px-5 flex-1 overflow-y-auto"});
+  body.appendChild(el("p",{class:"text-sm text-neutral-400 mb-4"}, "Das PDF wird mit allen eingegebenen Daten erstellt und automatisch an jgpautomobile@gmail.com gesendet. Nicht ausgefüllte Felder erscheinen im PDF als „nicht angegeben“."));
+
+  const statusBox = el("div",{id:"submit-status", class:"mb-4 text-sm"});
+  body.appendChild(statusBox);
+
+  body.appendChild(bigButton("PDF erstellen und senden", async ()=>{
+    statusBox.textContent = "Protokoll wird erstellt und gesendet …";
+    statusBox.className = "mb-4 text-sm text-neutral-400";
+    state.meta.erstelltAm = new Date().toISOString();
+    save();
+    try {
+      const res = await fetch("/api/generate-pdf", {
+        method:"POST",
+        headers:{ "Content-Type":"application/json" },
+        body: JSON.stringify(state)
+      });
+      const json = await res.json();
+      if (res.ok && json.success){
+        statusBox.textContent = "✅ Protokoll wurde erstellt und per E-Mail versendet.";
+        statusBox.className = "mb-4 text-sm text-green-600 font-medium";
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        throw new Error(json.error || "Unbekannter Fehler");
+      }
+    } catch(err){
+      statusBox.textContent = "⚠️ Fehler beim Senden: " + err.message + " (Backend erreichbar?)";
+      statusBox.className = "mb-4 text-sm text-red-400 font-medium";
+    }
+  }));
+
+  body.appendChild(el("div",{class:"mt-3"}, bigButton("Neue Übergabe beginnen", ()=>{ resetState(); }, {secondary:true})));
+  wrap.appendChild(body);
+  wrap.appendChild(footerNav({hideBack:true, nextLabel:"Fertig", onNext:()=>{}}));
+  return wrap;
+}
+
+/* ============================ RENDER ============================ */
+function render(){
+  const app = document.getElementById("app");
+  app.innerHTML = "";
+  if (state.step > 0) app.appendChild(progressBar());
+  app.appendChild(renderStep());
+}
+render();
+
+/* ============================ PWA SERVICE WORKER ============================ */
+if ("serviceWorker" in navigator){
+  window.addEventListener("load", ()=>{
+    navigator.serviceWorker.register("sw.js").catch(()=>{});
+  });
+}
+</script>
+</body>
+</html>
